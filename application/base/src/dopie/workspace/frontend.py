@@ -3,20 +3,22 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-from PySide6.QtCore import QProcess, Qt, Signal
+from PySide6.QtCore import QIODevice, QProcess, QSaveFile, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QListWidget,
+    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
@@ -86,6 +88,12 @@ class StandardSliceWidget(QWidget):
                     browse.clicked.connect(
                         lambda checked=False, target=widget: target.setText(QFileDialog.getOpenFileName(self)[0])
                     )
+                    if "template" in definition:
+                        download = QPushButton("Download template")
+                        download.clicked.connect(
+                            lambda checked=False, template=definition["template"]: self.download_template(template)
+                        )
+                        buttons.addWidget(download)
                 elif field_type == "files":
                     widget.setObjectName("fileList")
                     widget.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -144,6 +152,49 @@ class StandardSliceWidget(QWidget):
         layout.addWidget(self.progress)
         layout.addWidget(self.status)
         layout.addWidget(self.log, 1)
+
+    def download_template(self, template: object) -> None:
+        try:
+            if not isinstance(template, str) or not template or PureWindowsPath(template).anchor:
+                raise ValueError("The Slice must declare a package-relative template path.")
+            package_root = self.manifest.path.resolve()
+            candidate = package_root / template
+            source = candidate.resolve()
+            if not source.is_relative_to(package_root) or source != candidate:
+                raise ValueError("The template path must stay inside the Slice package without links.")
+            if not source.is_file():
+                raise FileNotFoundError(f"The Slice package does not contain the template file '{template}'.")
+
+            with source.open("rb") as template_file:
+                dialog = QFileDialog(self, "Download template")
+                dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+                extension = source.suffix
+                dialog.setDefaultSuffix(extension.removeprefix("."))
+                dialog.selectFile(source.name)
+                while dialog.exec() == QDialog.DialogCode.Accepted:
+                    destination = Path(dialog.selectedFiles()[0])
+                    if not extension or destination.suffix.casefold() == extension.casefold():
+                        break
+                    QMessageBox.warning(
+                        self, "Template file extension", f"Choose a filename with the {extension} extension."
+                    )
+                    corrected = destination.with_name(f"{destination.name.rstrip('.')}{extension}")
+                    dialog.selectFile(str(corrected))
+                else:
+                    destination = None
+                dialog.deleteLater()
+                if destination is None:
+                    return
+                output = QSaveFile(str(destination))
+                if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+                    raise OSError(output.errorString())
+                while chunk := template_file.read(1024 * 1024):
+                    if output.write(chunk) != len(chunk):
+                        raise OSError(output.errorString())
+                if not output.commit():
+                    raise OSError(output.errorString())
+        except (OSError, RuntimeError, ValueError) as error:
+            QMessageBox.warning(self, "Could not download template", str(error))
 
     def start_execution(self) -> None:
         inputs: dict[str, object] = {}

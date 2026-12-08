@@ -46,6 +46,8 @@ sha256 = "sha256:replace-with-asset-digest"
 
 Supported input types are `text`, `multiline`, `password`, `integer`, `choice`, `boolean`, `file`, `files`, and `directory`. A `files` input passes the operation a list of the chosen file paths in the order they were added, without repeats; the list is empty when no file was chosen, and `required = true` asks for at least one. `_assets` is reserved by the Pie.
 
+A `file` input can include `template = "assets/example.xlsx"` to show **Download template** below **Browse**. The path is relative to the Slice folder and must point to a regular file in the package. The save dialog suggests the template's filename and keeps the template's extension. If the chosen name ends in a different extension, DoPie asks the user to confirm a corrected filename. The user can save a copy before supplying any inputs, then select the completed file with **Browse**.
+
 The operation receives `inputs`, `progress`, and `log`:
 
 ```python
