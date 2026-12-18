@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -16,7 +17,7 @@ import pytest
 
 @pytest.fixture
 def bootstrap(request):
-    path = Path(__file__).parents[1] / "bootstrap" / "bootstrap.py"
+    path = Path(__file__).parents[1] / "application" / "base" / "src" / "dopie" / "bootstrap.py"
     spec = importlib.util.spec_from_file_location(f"dopie_bootstrap_{request.node.name}", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -63,14 +64,14 @@ def test_activates_an_update_prepared_through_another_path(tmp_path, bootstrap, 
     pending = prepared.parent / "pending.json"
     pending.write_text(json.dumps({"version": "0.2.0", "revision": "1234567890", "path": recorded}), encoding="utf-8")
 
-    active, activated = bootstrap.activate_prepared_update(tmp_path)
+    launch = bootstrap.activate_prepared_update(tmp_path)
 
-    assert active == tmp_path / "application" / "versions" / "0.2.0-12345678"
-    assert activated
-    assert active.joinpath("pyproject.toml").read_text(encoding="utf-8") == "prepared"
+    assert launch.application == tmp_path / "application" / "versions" / "0.2.0-12345678"
+    assert launch.activated
+    assert launch.application.joinpath("pyproject.toml").read_text(encoding="utf-8") == "prepared"
     assert not pending.exists()
     current = json.loads((tmp_path / "application" / "current.json").read_text(encoding="utf-8"))
-    assert current["path"] == str(active)
+    assert current["path"] == str(launch.application)
     assert current["previous"]["path"] == str(base)
 
 
@@ -86,7 +87,7 @@ def test_an_already_activated_update_does_not_change_its_previous_version(tmp_pa
         json.dumps({"version": "0.2.0", "revision": "1234567890", "path": str(prepared)}), encoding="utf-8"
     )
 
-    assert bootstrap.activate_prepared_update(tmp_path) == (destination, False)
+    assert bootstrap.activate_prepared_update(tmp_path) == bootstrap.ApplicationLaunch(destination)
 
     assert not prepared.exists()
     assert not pending.exists()
@@ -111,8 +112,8 @@ def test_concurrent_threads_activate_a_pending_update_once(tmp_path, bootstrap):
         launches = [executor.submit(launch) for _ in range(2)]
         outcomes = [launch.result(timeout=10) for launch in launches]
 
-    assert sorted(activated for _, activated in outcomes) == [False, True]
-    assert all(application == destination for application, _ in outcomes)
+    assert sorted(launch.activated for launch in outcomes) == [False, True]
+    assert all(launch.application == destination for launch in outcomes)
     assert not prepared.exists()
     current = json.loads((tmp_path / "application" / "current.json").read_text(encoding="utf-8"))
     assert current["previous"]["path"] == str(base)
@@ -135,8 +136,8 @@ bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 print("ready", flush=True)
 sys.stdin.readline()
-application, activated = bootstrap.activate_prepared_update(Path(sys.argv[2]))
-print(json.dumps([str(application), activated]), flush=True)
+launch = bootstrap.activate_prepared_update(Path(sys.argv[2]))
+print(json.dumps([str(launch.application), launch.activated]), flush=True)
 """
     processes = [
         subprocess.Popen(
@@ -176,7 +177,7 @@ print(json.dumps([str(application), activated]), flush=True)
 def test_uses_the_nested_base_application_before_the_first_update(tmp_path, bootstrap):
     base = application_folder(tmp_path / "application" / "base")
 
-    assert bootstrap.activate_prepared_update(tmp_path) == (base, False)
+    assert bootstrap.activate_prepared_update(tmp_path) == bootstrap.ApplicationLaunch(base)
 
     current = tmp_path / "application" / "current.json"
     current.write_text(
@@ -184,7 +185,7 @@ def test_uses_the_nested_base_application_before_the_first_update(tmp_path, boot
         encoding="utf-8",
     )
 
-    assert bootstrap.activate_prepared_update(tmp_path) == (base, False)
+    assert bootstrap.activate_prepared_update(tmp_path) == bootstrap.ApplicationLaunch(base)
 
 
 def test_recorded_versions_resolve_inside_the_folder_this_launch_uses(tmp_path, bootstrap):
@@ -225,9 +226,11 @@ def test_only_the_launch_that_activated_an_update_rolls_it_back(tmp_path, bootst
     previous.mkdir()
     launches = iter([(1, False), (0, True)])
     restored: list[Path] = []
-    monkeypatch.setattr(bootstrap, "activate_prepared_update", lambda root, prepare_only=False: (current, True))
+    monkeypatch.setattr(
+        bootstrap, "activate_prepared_update", lambda *a, **kw: bootstrap.ApplicationLaunch(current, activated=True)
+    )
     monkeypatch.setattr(bootstrap, "prepare_application_environment", lambda root, application: application / "lib")
-    monkeypatch.setattr(bootstrap, "launch_application", lambda root, application, packages: next(launches))
+    monkeypatch.setattr(bootstrap, "launch_application", lambda root, application, packages, **kwargs: next(launches))
     monkeypatch.setattr(
         bootstrap, "restore_previous_application", lambda root, failed: restored.append(failed) or previous
     )
@@ -236,12 +239,12 @@ def test_only_the_launch_that_activated_an_update_rolls_it_back(tmp_path, bootst
     assert restored == [current]
 
     restored.clear()
-    monkeypatch.setattr(bootstrap, "launch_application", lambda root, application, packages: (0, False))
+    monkeypatch.setattr(bootstrap, "launch_application", lambda root, application, packages, **kwargs: (0, False))
     assert bootstrap.main(tmp_path) == 0
     assert restored == []
 
-    monkeypatch.setattr(bootstrap, "activate_prepared_update", lambda root, prepare_only=False: (current, False))
-    monkeypatch.setattr(bootstrap, "launch_application", lambda root, application, packages: (1, False))
+    monkeypatch.setattr(bootstrap, "activate_prepared_update", lambda *a, **kw: bootstrap.ApplicationLaunch(current))
+    monkeypatch.setattr(bootstrap, "launch_application", lambda root, application, packages, **kwargs: (1, False))
     assert bootstrap.main(tmp_path) == 1
     assert restored == []
 
@@ -288,7 +291,7 @@ def test_prepare_only_preserves_a_pending_update_for_startup_and_rollback(tmp_pa
         lambda root, application: prepared_applications.append(application) or application,
     )
 
-    def launch(root, application, packages):
+    def launch(root, application, packages, **kwargs):
         launches.append(application)
         return (1, False) if application == destination else (0, True)
 
@@ -343,9 +346,10 @@ def test_rollback_finishes_before_a_new_update_activates(tmp_path, bootstrap, mo
         rollback = executor.submit(bootstrap.restore_previous_application, tmp_path, failed)
         activation = executor.submit(activate)
         assert rollback.result(timeout=5) == base
-        destination, activated = activation.result(timeout=5)
+        launch = activation.result(timeout=5)
 
-    assert activated
+    assert launch.activated
+    destination = launch.application
     assert activation_finished.is_set()
     assert current_path.exists()
     current = json.loads(current_path.read_text(encoding="utf-8"))
@@ -455,7 +459,7 @@ def test_an_update_whose_switch_failed_is_completed_by_the_next_launch(tmp_path,
 
     monkeypatch.setattr(Path, "replace", replace)
     destination = tmp_path / "application" / "versions" / "0.2.0-12345678"
-    assert bootstrap.activate_prepared_update(tmp_path) == (destination, True)
+    assert bootstrap.activate_prepared_update(tmp_path) == bootstrap.ApplicationLaunch(destination, activated=True)
     assert not pending.exists()
 
 
@@ -512,7 +516,7 @@ def test_windows_update_transactions_unlock_their_handle_after_publication(
             else:
                 bootstrap.restore_previous_application(tmp_path, destination)
     elif operation == "activate":
-        assert bootstrap.activate_prepared_update(tmp_path) == (destination, True)
+        assert bootstrap.activate_prepared_update(tmp_path) == bootstrap.ApplicationLaunch(destination, activated=True)
     else:
         assert bootstrap.restore_previous_application(tmp_path, destination) == base
 
@@ -523,3 +527,79 @@ def test_windows_update_transactions_unlock_their_handle_after_publication(
         assert len(project_handles) == 1
         assert project_handles[0] != calls[0][0]
     assert not list(base.parent.glob("current.*.tmp"))
+
+
+@pytest.mark.parametrize("error_code", [errno.EACCES, errno.EROFS])
+@pytest.mark.parametrize("existing_lock", [False, True])
+def test_read_only_setup_and_launch_leave_pending_updates_for_a_writer(
+    tmp_path, bootstrap, monkeypatch, error_code, existing_lock
+):
+    root = tmp_path / "shared"
+    active = application_folder(root / "application" / "versions" / "1.4.0-abcd1234")
+    current = root / "application" / "current.json"
+    current.write_text(json.dumps({"path": r"Z:\DoPie\application\versions\1.4.0-abcd1234"}), encoding="utf-8")
+    prepared = application_folder(root / "data" / "updates" / "prepared-12345678")
+    pending = prepared.parent / "pending.json"
+    pending.write_text(json.dumps({"version": "1.4.1", "revision": "1234567890", "path": str(prepared)}))
+    lock = current.parent / ".updates.lock"
+    if existing_lock:
+        lock.touch()
+    open_file = Path.open
+    launches = []
+    packages = []
+
+    def open_share(path, mode="r", *args, **kwargs):
+        if path == lock and mode == "a+b":
+            raise OSError(error_code, "Read-only share")
+        if path.is_relative_to(root):
+            assert path != pending
+            assert mode in ("rb", "r")
+        return open_file(path, mode, *args, **kwargs)
+
+    def start(command, env):
+        launches.append(env)
+        return subprocess.CompletedProcess(command, 1)
+
+    with monkeypatch.context() as reader:
+        reader.setattr(Path, "open", open_share)
+        reader.setattr(bootstrap, "prepare_application_environment", lambda cache, app: packages.append(app) or cache)
+        reader.setattr(bootstrap.subprocess, "run", start)
+        assert bootstrap.main(root, prepare_only=True) == 0
+        assert bootstrap.main(root) == 1
+
+    assert packages == [active, active]
+    [environment] = launches
+    assert environment["DOPIE_READ_ONLY"] == "1"
+    assert environment["DOPIE_ACTIVE_ROOT"] == str(active)
+    assert lock.exists() == existing_lock
+    assert pending.exists() and prepared.exists()
+    writer = bootstrap.activate_prepared_update(root)
+    assert writer.activated and not writer.read_only
+    assert writer.application.name == "1.4.1-12345678"
+    assert lock.exists() and not pending.exists()
+
+
+def test_read_only_launch_waits_for_the_published_version(tmp_path, bootstrap, monkeypatch):
+    base = application_folder(tmp_path / "application" / "base")
+    version = application_folder(tmp_path / "application" / "versions" / "1.4.1-new")
+    lock = base.parent / ".updates.lock"
+    attempted = threading.Event()
+    open_file = Path.open
+
+    def open_share(path, mode="r", *args, **kwargs):
+        if path == lock:
+            if mode == "a+b":
+                raise PermissionError(errno.EACCES, "Read-only share")
+            attempted.set()
+        return open_file(path, mode, *args, **kwargs)
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with bootstrap.folder_lock(lock):
+            monkeypatch.setattr(Path, "open", open_share)
+            launch = executor.submit(bootstrap.activate_prepared_update, tmp_path)
+            assert attempted.wait(timeout=5)
+            with pytest.raises(TimeoutError):
+                launch.result(timeout=0.1)
+            lock.with_name("current.json").write_text(json.dumps({"path": str(version)}), encoding="utf-8")
+
+        assert launch.result(timeout=5) == bootstrap.ApplicationLaunch(version, read_only=True)

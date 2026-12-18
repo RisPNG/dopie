@@ -108,7 +108,7 @@ class SliceManagerBackend:
         compatibility = evaluate_slice_compatibility(item)
         if not compatibility.compatible:
             raise ValueError(compatibility.reason)
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction():
             source = next((source for source in self.context.sources.load() if source.id == item.source_id), None)
             if source is None:
                 raise ValueError(f"Source no longer exists: {item.source_id}")
@@ -119,7 +119,7 @@ class SliceManagerBackend:
             if progress is None
             else client.download_artifact(item.download_url, progress)
         )
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction():
             current = next((source for source in self.context.sources.load() if source.id == item.source_id), None)
             if current is None or current.repository_url != source.repository_url:
                 raise ValueError("Source changed during installation. Refresh Sources and try again.")
@@ -136,7 +136,7 @@ class SliceManagerBackend:
         self.context.installer.activate_slice_version(manifest.id, version, manifest.source_id)
 
     def add_source(self, source: SourceDefinition, token: str | None = None) -> None:
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction(write=True):
             sources = self.context.sources.load()
             if any(existing.id == source.id for existing in sources):
                 raise ValueError(f"Source id already exists: {source.id}")
@@ -146,7 +146,7 @@ class SliceManagerBackend:
             self.context.sources.save(sources)
 
     def set_source_enabled(self, source_id: str, enabled: bool) -> None:
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction(write=True):
             sources = self.context.sources.load()
             self.context.sources.save(
                 [
@@ -164,7 +164,7 @@ class SliceManagerBackend:
             )
 
     def update_source(self, original_id: str, updated: SourceDefinition, token: str | None = None) -> None:
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction(write=True):
             sources = self.context.sources.load()
             original = next((source for source in sources if source.id == original_id), None)
             if original is None:
@@ -234,7 +234,7 @@ class SliceManagerBackend:
             self.load_cached_catalogs()
 
     def remove_source(self, source_id: str) -> None:
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction(write=True):
             sources = self.context.sources.load()
             source = next((source for source in sources if source.id == source_id), None)
             if source is None:

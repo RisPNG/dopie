@@ -28,6 +28,17 @@ def test_public_profile_is_applied_only_once(tmp_path, monkeypatch):
     destination_paths = resolve_app_paths()
     backend = ProvisioningBackend(destination_paths)
 
+    with monkeypatch.context() as reader:
+        for key in ("LOCALAPPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+            reader.setenv(key, str(tmp_path / "local"))
+        reader.setenv("DOPIE_READ_ONLY", "1")
+        read_only = resolve_app_paths()
+        assert ProvisioningBackend(read_only).pending_provisioning() is None
+        with pytest.raises(PermissionError):
+            PortableProfileService(read_only).import_portable_profile(profile)
+        assert profile.exists()
+        assert not read_only.sources.exists()
+
     pending = backend.pending_provisioning()
     backend.apply_provisioning(pending)
 

@@ -10,6 +10,7 @@ from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
 
+from dopie.bootstrap import recorded_application
 from dopie.models import SourceDefinition
 from dopie.shared_folder import shared_folder_transaction
 from dopie.sources.remote import RemoteRepositoryClient
@@ -20,6 +21,25 @@ class ApplicationUpdateService:
         self.updates = updates
         self.state = state
         self.active_application = active_application
+
+    def install_bootstrap(self) -> None:
+        if self.active_application.parent != self.state.parent / "versions":
+            return
+        root = self.state.parent.parent
+        target = root / "bootstrap" / "bootstrap.py"
+        with shared_folder_transaction(self.state.parent / ".updates.lock"):
+            current = json.loads(self.state.read_text(encoding="utf-8"))
+            if recorded_application(root, current["path"]) != self.active_application:
+                return
+            script = (self.active_application / "src" / "dopie" / "bootstrap.py").read_bytes()
+            if target.read_bytes() == script:
+                return
+            temporary = target.with_suffix(f".{uuid.uuid4().hex}.tmp")
+            try:
+                temporary.write_bytes(script)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def check_for_update(
         self,

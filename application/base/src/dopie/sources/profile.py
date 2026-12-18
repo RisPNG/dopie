@@ -23,7 +23,7 @@ class PortableProfileService:
         password: str | None = None,
     ) -> None:
         with (
-            shared_folder_transaction(self.paths.data / ".configuration.lock"),
+            self.paths.configuration_transaction(),
             shared_folder_transaction(self.paths.settings.parent / ".configuration.lock"),
         ):
             private_sources = self.paths.vault.exists()
@@ -59,6 +59,8 @@ class PortableProfileService:
         target_platform: str,
         password: str | None = None,
     ) -> None:
+        if self.paths.read_only:
+            raise PermissionError("Exporting a portable copy requires write access to this DoPie folder.")
         with tempfile.TemporaryDirectory(prefix="dopie-export-", dir=self.paths.data) as temporary:
             profile = Path(temporary) / "DoPie.dopie-profile"
             self.export_portable_profile(profile, password=password)
@@ -88,10 +90,13 @@ class PortableProfileService:
                             path,
                             Path("DoPie/application/base") / path.relative_to(self.paths.active_project),
                         )
+                archive.write(Path(__file__).parents[1] / "bootstrap.py", "DoPie/bootstrap/bootstrap.py")
                 root = self.paths.project / "bootstrap"
                 if root.exists():
                     for path in root.rglob("*"):
                         if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                            continue
+                        if path.name == "bootstrap.py":
                             continue
                         if path.name == "Start DoPie.ps1" and target_platform == "linux":
                             continue
@@ -106,7 +111,7 @@ class PortableProfileService:
 
     def import_portable_profile(self, source: Path, password: str | None = None) -> None:
         with (
-            shared_folder_transaction(self.paths.data / ".configuration.lock"),
+            self.paths.configuration_transaction(write=True),
             shared_folder_transaction(self.paths.settings.parent / ".configuration.lock"),
         ):
             staging = self.paths.data / f"dopie-profile-{uuid.uuid4().hex[:8]}"

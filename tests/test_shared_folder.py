@@ -20,13 +20,10 @@ from dopie.models import SliceManifest, SourceDefinition
 from dopie.paths import resolve_app_paths
 from dopie.preferences.backend import PreferencesBackend
 from dopie.preferences.frontend import PreferencesDialog
-from dopie.security.vault import VaultStore
 from dopie.slice_manager.backend import SliceManagerBackend
 from dopie.slice_manager.frontend import SliceManagerPage
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
 from dopie.sources.profile import PortableProfileService
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
+from dopie.storage import SourceStore
 from dopie.workspace.backend import EnvironmentPlan
 from dopie.workspace.frontend import StandardSliceWidget
 
@@ -40,17 +37,7 @@ def open_as(user, root, monkeypatch):
     monkeypatch.setenv("LOGNAME", user)
     monkeypatch.setenv("DOPIE_ROOT", str(root))
     paths = resolve_app_paths()
-    return SliceManagerBackend(
-        ApplicationContext(
-            paths,
-            SettingsStore(paths.settings),
-            SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-            SourceStore(paths.sources),
-            VaultStore(paths.vault, paths.vault_key),
-            SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-            SliceInstaller(paths.installed_slices),
-        )
-    )
+    return SliceManagerBackend(ApplicationContext(paths))
 
 
 def install_slice(installed: Path, slice_id: str) -> None:
@@ -479,3 +466,39 @@ def test_concurrent_upgrade_starts_adopt_the_legacy_profile_once(tmp_path):
             if process.poll() is None:
                 process.kill()
                 process.communicate(timeout=5)
+
+
+def test_read_only_profiles_are_local_and_separate_for_each_login_and_share(tmp_path, monkeypatch):
+    local = tmp_path / "local"
+    for variable in ("XDG_DATA_HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"):
+        monkeypatch.setenv(variable, str(local))
+    shared = tmp_path / "shared"
+    other = tmp_path / "other"
+    owner = open_as("owner", shared, monkeypatch)
+    owner.add_source(PRIVATE, "private-token")
+    (other / "data").mkdir(parents=True)
+    initial = {path: path.read_bytes() for path in shared.rglob("*") if path.is_file()}
+    open_file = Path.open
+
+    def open_share(path, mode="r", *args, **kwargs):
+        if path.is_relative_to(shared) or path.is_relative_to(other):
+            if mode == "a+b":
+                raise PermissionError(13, "Read-only share")
+            assert mode in ("r", "rb")
+        return open_file(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_share)
+    reader = open_as("alice", shared, monkeypatch).context
+    assert reader.paths.read_only and reader.updates is None
+    assert reader.sources.load() == [PRIVATE]
+    assert reader.vault.source_credential(PRIVATE.credential) == "private-token"
+    assert reader.shared_settings.load() == owner.context.shared_settings.load()
+    paths = reader.paths
+    for path in (paths.settings, paths.catalog_cache, paths.slice_assets, paths.installed_slices):
+        assert path.is_relative_to(local)
+    reader.settings.save({"theme": "dark"})
+    assert open_as("alice", shared, monkeypatch).context.settings.load()["theme"] == "dark"
+    assert open_as("bob", shared, monkeypatch).context.settings.load()["theme"] == "system"
+    assert open_as("alice", other, monkeypatch).context.settings.load()["theme"] == "system"
+    assert not list((other / "data").iterdir())
+    assert {path: path.read_bytes() for path in shared.rglob("*") if path.is_file()} == initial

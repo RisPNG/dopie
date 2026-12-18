@@ -10,11 +10,7 @@ from dopie.library.backend import LibraryBackend, LibraryItem
 from dopie.library.frontend import SliceCard
 from dopie.models import CatalogSlice, SourceDefinition
 from dopie.paths import resolve_app_paths
-from dopie.security.vault import VaultStore
 from dopie.slice_manager.backend import SliceManagerBackend
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
 
 
 def test_library_includes_available_slices_only_when_enabled(tmp_path, monkeypatch):
@@ -26,29 +22,21 @@ def test_library_includes_available_slices_only_when_enabled(tmp_path, monkeypat
         encoding="utf-8",
     )
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths=paths,
-        settings=SettingsStore(paths.settings),
-        shared_settings=SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        sources=SourceStore(paths.sources),
-        vault=VaultStore(paths.vault, paths.vault_key),
-        discovery=SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        installer=SliceInstaller(paths.installed_slices),
-        available=[
-            CatalogSlice(
-                "remote",
-                "Remote",
-                "1",
-                "Available",
-                "Other",
-                "DoPie",
-                "MIT",
-                "https://example.test",
-                "abc",
-                "source",
-            )
-        ],
-    )
+    context = ApplicationContext(paths)
+    context.available = [
+        CatalogSlice(
+            "remote",
+            "Remote",
+            "1",
+            "Available",
+            "Other",
+            "DoPie",
+            "MIT",
+            "https://example.test",
+            "abc",
+            "source",
+        )
+    ]
     context.settings.save({"include_available_in_library": False})
 
     assert [item.id for item in LibraryBackend(context).build_library()] == ["local"]
@@ -60,15 +48,7 @@ def test_library_includes_available_slices_only_when_enabled(tmp_path, monkeypat
 def test_library_loads_available_slices_from_portable_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("DOPIE_ROOT", str(tmp_path))
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths=paths,
-        settings=SettingsStore(paths.settings),
-        shared_settings=SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        sources=SourceStore(paths.sources),
-        vault=VaultStore(paths.vault, paths.vault_key),
-        discovery=SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        installer=SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
     context.settings.save({"include_available_in_library": True})
     context.sources.save([SourceDefinition("source", "Source", "https://github.com/owner/source")])
     paths.catalog_cache.joinpath("source.json").write_text(
@@ -101,15 +81,7 @@ def test_library_only_offers_updates_from_the_installed_slice_source(tmp_path, m
         json.dumps({"version": "1.0.0", "source_id": "trusted"}),
         encoding="utf-8",
     )
-    context = ApplicationContext(
-        paths=paths,
-        settings=SettingsStore(paths.settings),
-        shared_settings=SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        sources=SourceStore(paths.sources),
-        vault=VaultStore(paths.vault, paths.vault_key),
-        discovery=SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        installer=SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
     update = CatalogSlice(
         "remote",
         "Remote",

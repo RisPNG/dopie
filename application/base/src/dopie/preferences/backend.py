@@ -21,7 +21,7 @@ class PreferencesBackend:
             self.context.settings.save(current)
 
     def configure_application_updates(self, source: SourceDefinition, token: str | None) -> None:
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        with self.context.paths.configuration_transaction(write=True):
             if token:
                 self.context.vault.store_source_credential("application:update", token)
                 source = SourceDefinition(

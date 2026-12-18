@@ -16,13 +16,15 @@ GitHub and Forgejo access tokens are referenced by credential ID in `data/source
 
 ## Shared use
 
+People with read-only access can use the shared Sources and credentials. DoPie caches their catalogues locally. Changing Sources, importing profiles, exporting portable copies, and updating DoPie require write access to the shared folder.
+
 When several people run DoPie from one folder, Source, access token, and update repository changes hold a shared file lock while re-reading and replacing the current files, so independent edits keep each other's changes. Two edits of the same Source or update repository keep the last saved value. Temporary files have unique names, and leftover `.tmp` files are harmless. The `.configuration.lock` files stay in place between operations; the operating system releases their locks when a process exits. The share must support byte-range file locking. The key sits beside the vault, so folder permissions are the only protection for the access tokens.
 
 ## Portable profiles
 
 The portable copy includes a `.dopie-profile` containing Source definitions, portable preferences, and private Source credentials. Credentials are re-encrypted for transfer using an Argon2id-derived key and AES-256-GCM. The transfer password is optional: leaving it blank uses an empty password, includes the credentials without password protection, and allows automatic import. The folder-local key is never exported. When a password is set, communicate it separately from the profile.
 
-**Export Portable Copy** builds a clean transferable ZIP containing the selected Linux, Windows, or both launch scripts, application source, documentation, and `provisioning/DoPie.dopie-profile`. Installed Slices and the runtime are never included; the receiving computer obtains Slices from the configured Sources and downloads and verifies its own runtime on first launch. The receiving copy imports the profile on first launch, asks for the transfer password once when required, creates a new folder-local vault key, records the profile digest in `data/provisioning.json`, and deletes the one-time profile. An incorrect password changes no Source state and leaves the profile available for another attempt. Placing a new profile at the provisioning path starts a new authorization.
+**Export Portable Copy** builds a clean transferable ZIP containing the selected Linux, Windows, or both launch scripts, application source, documentation, and `provisioning/DoPie.dopie-profile`. Installed Slices and the runtime are never included; the receiving computer obtains Slices from the configured Sources and downloads and verifies its own runtime on first launch. The receiving copy imports the profile on the first launch with write access, asks for the transfer password once when required, creates a new folder-local vault key, records the profile digest in `data/provisioning.json`, and deletes the one-time profile. An incorrect password changes no Source state and leaves the profile available for another attempt. Placing a new profile at the provisioning path starts a new authorization.
 
 Importing a profile replaces the Sources, update repository, and access tokens for everyone who runs DoPie from the folder, while its portable preferences apply to the person importing it.
 

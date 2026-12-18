@@ -53,7 +53,7 @@ class VaultStore:
                 temporary.unlink(missing_ok=True)
 
     def unlock(self) -> dict[str, Any]:
-        with shared_folder_transaction(self.path.parent / ".configuration.lock"):
+        with shared_folder_transaction(self.path.parent / ".configuration.lock", read_only=True):
             envelope = json.loads(self.path.read_text(encoding="utf-8"))
             if envelope.get("format") != "dopie-source-vault" or envelope.get("version") != 2:
                 raise ValueError("Unsupported Source vault")
@@ -73,7 +73,7 @@ class VaultStore:
     def source_credential(self, credential_id: str | None) -> str | None:
         if credential_id is None:
             return None
-        with shared_folder_transaction(self.path.parent / ".configuration.lock"):
+        with shared_folder_transaction(self.path.parent / ".configuration.lock", read_only=True):
             return str(self.unlock()["credentials"][credential_id])
 
     def remove_source_credential(self, credential_id: str) -> None:
@@ -83,7 +83,7 @@ class VaultStore:
             self.seal(secrets)
 
     def export_for_transfer(self, password: str) -> bytes:
-        with shared_folder_transaction(self.path.parent / ".configuration.lock"):
+        with shared_folder_transaction(self.path.parent / ".configuration.lock", read_only=True):
             salt = os.urandom(16)
             nonce = os.urandom(12)
             iterations = 3

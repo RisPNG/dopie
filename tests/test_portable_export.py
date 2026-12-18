@@ -17,10 +17,8 @@ from dopie.provisioning.frontend import provision_portable_copy
 from dopie.security.vault import VaultStore
 from dopie.slice_manager.backend import SliceManagerBackend
 from dopie.slice_manager.frontend import SliceManagerPage
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
 from dopie.sources.profile import PortableProfileService
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
+from dopie.storage import SourceStore
 
 
 @pytest.mark.parametrize(
@@ -37,15 +35,7 @@ def test_private_copy_export_and_first_launch(tmp_path, monkeypatch, responses, 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setenv("DOPIE_ROOT", str(tmp_path / "source"))
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths,
-        SettingsStore(paths.settings),
-        SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        SourceStore(paths.sources),
-        VaultStore(paths.vault, paths.vault_key),
-        SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
     source = SourceDefinition(
         "private", "Private", "https://github.com/owner/private", credential="source:private"
     )
@@ -100,6 +90,7 @@ def test_exporting_an_older_application_keeps_the_bootstrap_independent(tmp_path
     older.joinpath("requirements.lock").write_text("", encoding="utf-8")
     older.joinpath("pyproject.toml").write_text('[project]\nname = "dopie"\nversion = "1.1.6"\n', encoding="utf-8")
     shutil.copytree(Path(__file__).parents[1] / "bootstrap", root / "bootstrap")
+    (root / "bootstrap" / "bootstrap.py").write_text('raise RuntimeError("stale bootstrap")', encoding="utf-8")
     monkeypatch.setenv("DOPIE_ROOT", str(root))
     monkeypatch.setenv("DOPIE_ACTIVE_ROOT", str(older))
     paths = resolve_app_paths()
@@ -118,8 +109,8 @@ def test_exporting_an_older_application_keeps_the_bootstrap_independent(tmp_path
             "-B",
             "-c",
             "import runpy, sys; from pathlib import Path; module = runpy.run_path(sys.argv[1]); "
-            "application, activated = module['activate_prepared_update'](Path(sys.argv[1]).parent.parent); "
-            "print(application.name, activated)",
+            "launch = module['activate_prepared_update'](Path(sys.argv[1]).parent.parent); "
+            "print(launch.application.name, launch.activated)",
             str(bootstrap),
         ],
         capture_output=True,

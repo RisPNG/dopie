@@ -10,12 +10,8 @@ from PySide6.QtWidgets import QApplication, QInputDialog
 from dopie.context import ApplicationContext
 from dopie.models import CatalogSlice, SourceDefinition
 from dopie.paths import resolve_app_paths
-from dopie.security.vault import VaultStore
 from dopie.slice_manager.backend import CatalogRefresh, SliceManagerBackend
 from dopie.slice_manager.frontend import SliceManagerPage
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
 
 
 def install_fixture(context, source_id, version="1.0.0"):
@@ -58,15 +54,7 @@ def page(tmp_path, monkeypatch):
     monkeypatch.setenv("DOPIE_ROOT", str(tmp_path))
     application = QApplication.instance() or QApplication([])
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths,
-        SettingsStore(paths.settings),
-        SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        SourceStore(paths.sources),
-        VaultStore(paths.vault, paths.vault_key),
-        SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
     context.sources.save(
         [
             SourceDefinition("first", "First Source", "https://github.com/example/first"),

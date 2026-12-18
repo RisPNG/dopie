@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import os
 import shutil
 import sys
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 
+from dopie.bootstrap import folder_lock
 from dopie.shared_folder import shared_folder_transaction
 
 
@@ -28,6 +31,12 @@ class AppPaths:
     updates: Path
     changelog: Path
     portable: bool
+    read_only: bool
+
+    def configuration_transaction(self, *, write: bool = False) -> AbstractContextManager[None]:
+        if write and self.read_only:
+            raise PermissionError("This DoPie folder is read-only.")
+        return shared_folder_transaction(self.data / ".configuration.lock", read_only=not write)
 
 
 def resolve_app_paths() -> AppPaths:
@@ -38,22 +47,27 @@ def resolve_app_paths() -> AppPaths:
     if not default_active_project.exists():
         default_active_project = project
     active_project = Path(os.environ.get("DOPIE_ACTIVE_ROOT", default_active_project)).resolve()
-    portable = True
     data = project / "data"
-    data.mkdir(parents=True, exist_ok=True)
-    user = data / "users" / getpass.getuser().rpartition("\\")[2].partition("@")[0].casefold()
-    installed_slices = user / "slices"
-    slice_environments = (
-        Path(os.environ["LOCALAPPDATA"]) / "DoPie"
-        if sys.platform == "win32"
-        else Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "dopie"
-    ) / "slice-environments"
-    slice_assets = data / "slice-assets"
-    catalog_cache = data / "catalog-cache"
-    updates = data / "updates"
-    legacy_slices = data / "slices"
-    with shared_folder_transaction(data / ".configuration.lock"):
-        if legacy_slices.exists() and not installed_slices.exists():
+    login = getpass.getuser().rpartition("\\")[2].partition("@")[0].casefold()
+    if sys.platform == "win32":
+        cache = local = Path(os.environ["LOCALAPPDATA"]) / "DoPie"
+    else:
+        cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "dopie"
+        local = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "dopie"
+    mode = "read" if os.environ.get("DOPIE_READ_ONLY") == "1" else "auto"
+    with folder_lock(data / ".configuration.lock", mode=mode) as read_only:
+        if read_only:
+            identity = hashlib.sha256(os.fsencode(os.path.normcase(project))).hexdigest()[:16]
+            user = local / "profiles" / identity / login
+        else:
+            user = data / "users" / login
+        installed_slices = user / "slices"
+        assets = user if read_only else data
+        slice_assets = assets / "slice-assets"
+        catalog_cache = assets / "catalog-cache"
+        updates = data / "updates"
+        legacy_slices = data / "slices"
+        if not read_only and legacy_slices.exists() and not installed_slices.exists():
             user.mkdir(parents=True, exist_ok=True)
             if (data / "preferences.json").exists():
                 shutil.copyfile(data / "preferences.json", user / "preferences.json")
@@ -63,14 +77,15 @@ def resolve_app_paths() -> AppPaths:
         installed_slices.mkdir(parents=True, exist_ok=True)
         slice_assets.mkdir(exist_ok=True)
         catalog_cache.mkdir(exist_ok=True)
-        updates.mkdir(exist_ok=True)
+        if not read_only:
+            updates.mkdir(exist_ok=True)
     return AppPaths(
         project=project,
         active_project=active_project,
         data=data,
         bundled_slices=active_project / "slices",
         installed_slices=installed_slices,
-        slice_environments=slice_environments,
+        slice_environments=cache / "slice-environments",
         slice_assets=slice_assets,
         catalog_cache=catalog_cache,
         settings=user / "preferences.json",
@@ -80,5 +95,6 @@ def resolve_app_paths() -> AppPaths:
         vault_key=data / "source-vault.key",
         updates=updates,
         changelog=active_project / "changelog",
-        portable=portable,
+        portable=True,
+        read_only=read_only,
     )

@@ -14,28 +14,15 @@ from dopie.context import ApplicationContext
 from dopie.library.backend import LibraryBackend
 from dopie.models import CatalogSlice, SliceManifest, SourceDefinition
 from dopie.paths import resolve_app_paths
-from dopie.security.vault import VaultStore
 from dopie.slice_manager.backend import SliceManagerBackend
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
 from dopie.sources.remote import RemoteRepositoryClient
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
 from dopie.workspace.frontend import StandardSliceWidget
 
 
 def open_context(root, monkeypatch, user="alice"):
     monkeypatch.setenv("DOPIE_ROOT", str(root))
     monkeypatch.setenv("LOGNAME", user)
-    paths = resolve_app_paths()
-    return ApplicationContext(
-        paths,
-        SettingsStore(paths.settings),
-        SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        SourceStore(paths.sources),
-        VaultStore(paths.vault, paths.vault_key),
-        SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        SliceInstaller(paths.installed_slices),
-    )
+    return ApplicationContext(resolve_app_paths())
 
 
 def catalog_item(source_id, version="1.0.0"):
@@ -270,3 +257,65 @@ def test_install_publishes_only_while_its_source_still_exists(tmp_path, monkeypa
         assert [(manifest.key, manifest.version) for manifest in installed] == [("alpha/tool", "2.0.0")]
         assert context.installer.installed_versions("tool", "alpha") == ["1.0.0", "2.0.0"]
     assert progress == [100]
+
+
+def test_read_only_users_manage_personal_slices_from_a_shared_private_source(tmp_path, monkeypatch):
+    root = tmp_path / "shared"
+    owner = open_context(root, monkeypatch)
+    source = SourceDefinition("team", "Team", "https://github.com/owner/team", credential="source:team")
+    SliceManagerBackend(owner).add_source(source, "team-token")
+    for key in ("LOCALAPPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(key, str(tmp_path / "local"))
+    monkeypatch.setenv("DOPIE_READ_ONLY", "1")
+    path_open = Path.open
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if path.is_relative_to(root):
+            assert mode in {"r", "rb"}, path
+        return path_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    reader = open_context(root, monkeypatch, "bob")
+    backend = SliceManagerBackend(reader)
+    for version in ("1.0.0", "2.0.0"):
+        package = BytesIO()
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr(
+                "tool/slice.toml",
+                f'id="tool"\nname="Tool"\nversion="{version}"\ndescription="Tool"\n'
+                'interface="standard"\noperation="backend:run"',
+            )
+            archive.writestr("tool/backend.py", "def run(inputs, progress, log): return inputs\n")
+        payload = package.getvalue()
+        item = replace(catalog_item("team", version), sha256=hashlib.sha256(payload).hexdigest())
+
+        def read_catalog(client, path, revision):
+            assert client.token == "team-token"
+            return json.dumps({"slices": [asdict(item)]}).encode("utf-8")
+
+        def download(client, url):
+            assert client.token == "team-token"
+            assert url == item.download_url
+            return payload
+
+        monkeypatch.setattr(RemoteRepositoryClient, "resolve_revision", lambda self: version)
+        monkeypatch.setattr(RemoteRepositoryClient, "read_repository_file", read_catalog)
+        monkeypatch.setattr(RemoteRepositoryClient, "download_artifact", download)
+        assert backend.refresh_source_catalogs().items == (item,)
+        backend.install_catalog_slice(item)
+        [installed] = backend.installed_slices()
+        assert installed.version == version
+        assert installed.path.is_relative_to(tmp_path / "local")
+
+    LibraryBackend(reader).set_slice_favorite(item.key, True)
+    reopened = open_context(root, monkeypatch, "bob")
+    assert LibraryBackend(reopened).build_library()[0].favorite
+    backend = SliceManagerBackend(reopened)
+    assert backend.load_cached_catalogs() == (item,)
+    backend.rollback_slice(installed, "1.0.0")
+    [previous] = backend.installed_slices()
+    assert previous.version == "1.0.0"
+    backend.uninstall_managed_slice(previous)
+    assert not backend.installed_slices()
+    assert not (owner.paths.data / "users" / "bob").exists()
+    assert not list(owner.paths.catalog_cache.iterdir())

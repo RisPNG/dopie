@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib.util
 import json
 import tempfile
 import zipfile
@@ -12,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from dopie import bootstrap
 from dopie.models import SourceDefinition
 from dopie.shared_folder import shared_folder_transaction
 from dopie.sources.remote import RemoteRepositoryClient
@@ -333,11 +333,6 @@ def test_an_update_activated_during_download_is_not_prepared_again(tmp_path, mon
 
 
 def test_pending_publication_finishes_before_another_user_activates_it(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location(
-        "dopie_update_publication_bootstrap", Path(__file__).parents[1] / "bootstrap" / "bootstrap.py"
-    )
-    bootstrap = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bootstrap)
     archive = BytesIO()
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("dopie/application/base/pyproject.toml", '[project]\nversion = "1.2.0"\n')
@@ -377,9 +372,66 @@ def test_pending_publication_finishes_before_another_user_activates_it(tmp_path,
             service.prepare_update, SourceDefinition("dopie", "DoPie", "https://github.com/owner/dopie"), "abcdef1234"
         )
         assert preparation.result(timeout=5)["revision"] == "abcdef1234"
-        assert activation.result(timeout=5) == (state.parent / "versions" / "1.2.0-abcdef12", True)
+        assert activation.result(timeout=5) == bootstrap.ApplicationLaunch(
+            state.parent / "versions" / "1.2.0-abcdef12", activated=True
+        )
 
     assert activation_finished.is_set()
     assert json.loads(state.read_text(encoding="utf-8"))["revision"] == "abcdef1234"
     assert not updates.joinpath("pending.json").exists()
     assert not list(updates.iterdir())
+
+
+def test_in_app_update_publishes_the_active_launcher_for_read_only_users(tmp_path, monkeypatch):
+    root = tmp_path / "DoPie"
+    base = root / "application" / "base"
+    base.mkdir(parents=True)
+    (base / "requirements.lock").touch()
+    updates = root / "data" / "updates"
+    updates.mkdir(parents=True)
+    launcher = root / "bootstrap" / "bootstrap.py"
+    launcher.parent.mkdir()
+    launcher.write_text("old launcher", encoding="utf-8")
+    state = base.parent / "current.json"
+    source = SourceDefinition("dopie", "DoPie", "https://github.com/owner/dopie")
+    script = Path(bootstrap.__file__).read_bytes()
+    archive = BytesIO()
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("release/bootstrap/bootstrap.py", "checkout entry point")
+        package.writestr("release/application/base/pyproject.toml", '[project]\nversion = "1.4.0"\n')
+        package.writestr("release/application/base/requirements.lock", "")
+        package.writestr("release/application/base/src/dopie/application.py", "def main(): return 0\n")
+        package.writestr("release/application/base/src/dopie/bootstrap.py", script)
+    monkeypatch.setattr(RemoteRepositoryClient, "download_repository_archive", lambda *args: archive.getvalue())
+    ApplicationUpdateService(updates, state, base).prepare_update(source, "abcdef1234")
+    assert launcher.read_text(encoding="utf-8") == "old launcher"
+    launch = bootstrap.activate_prepared_update(root)
+    assert launch.activated
+    current = json.loads(state.read_text(encoding="utf-8"))
+    current["path"] = rf"Z:\DoPie\application\versions\{launch.application.name}"
+    state.write_text(json.dumps(current), encoding="utf-8")
+    service = ApplicationUpdateService(updates, state, launch.application)
+    replace = Path.replace
+
+    def locked(path, target):
+        if target == launcher:
+            raise PermissionError("Launcher is in use")
+        return replace(path, target)
+
+    with monkeypatch.context() as busy:
+        busy.setattr(Path, "replace", locked)
+        with pytest.raises(PermissionError):
+            service.install_bootstrap()
+    assert launcher.read_text(encoding="utf-8") == "old launcher"
+    assert not list(launcher.parent.glob("*.tmp"))
+
+    service.install_bootstrap()
+    assert launcher.read_bytes() == script
+    with monkeypatch.context() as unchanged:
+        unchanged.setattr(Path, "replace", locked)
+        service.install_bootstrap()
+
+    assert bootstrap.restore_previous_application(root, launch.application) == base
+    launcher.write_text("another launcher", encoding="utf-8")
+    service.install_bootstrap()
+    assert launcher.read_text(encoding="utf-8") == "another launcher"

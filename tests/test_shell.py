@@ -8,7 +8,7 @@ from threading import Event
 import pytest
 from PySide6.QtCore import QPoint, Qt, QThreadPool
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QLabel, QMessageBox
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton
 
 from dopie import __version__
 from dopie.components.frontend import IconCheckBox
@@ -17,14 +17,10 @@ from dopie.models import CatalogSlice, SourceDefinition
 from dopie.paths import resolve_app_paths
 from dopie.preferences.backend import PreferencesBackend
 from dopie.preferences.frontend import PreferencesDialog
-from dopie.security.vault import VaultStore
 from dopie.shell.frontend import MainWindow
 from dopie.slice_manager.backend import CatalogRefresh
 from dopie.slice_manager.frontend import DeselectableTreeWidget
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
 from dopie.sources.profile import PortableProfileService
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
 from dopie.theme import ThemeController
 from dopie.updates.service import ApplicationUpdateService
 
@@ -50,16 +46,9 @@ def test_shell_builds_all_primary_pages_offscreen(tmp_path, monkeypatch):
     )
     (tmp_path / "changelog").mkdir()
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths,
-        SettingsStore(paths.settings),
-        SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        SourceStore(paths.sources),
-        VaultStore(paths.vault, paths.vault_key),
-        SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        SliceInstaller(paths.installed_slices),
-    )
-    context.settings.save({"theme": "system", "last_seen_version": __version__})
+    context = ApplicationContext(paths)
+    context.settings.save({"theme": "system", "last_seen_version": __version__, "check_updates_on_launch": False})
+    paths.catalog_cache.joinpath("community.json").write_text("[]", encoding="utf-8")
     context.sources.save(
         [SourceDefinition("community", "Community", "https://github.com/example/community")]
     )
@@ -215,3 +204,47 @@ def test_shell_builds_all_primary_pages_offscreen(tmp_path, monkeypatch):
     assert window.pages.currentWidget() is window.library
     assert window.navigation.currentRow() == 0
     window.close()
+
+
+def test_read_only_users_can_save_personal_preferences_but_cannot_change_shared_settings(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("DOPIE_ROOT", str(tmp_path / "shared"))
+    owner = ApplicationContext(resolve_app_paths())
+    source = SourceDefinition("team", "Team", "https://github.com/example/team")
+    owner.sources.save([source])
+    for key in ("LOCALAPPDATA", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(key, str(tmp_path / "local"))
+    monkeypatch.setenv("DOPIE_READ_ONLY", "1")
+    reader = ApplicationContext(resolve_app_paths())
+    reader.settings.save({"last_seen_version": __version__})
+    reader.paths.catalog_cache.joinpath("team.json").write_text("[]", encoding="utf-8")
+    application = QApplication.instance() or QApplication([])
+    window = MainWindow(reader, ThemeController(application, "system"))
+    manager = window.manager
+    preferences = PreferencesDialog(PreferencesBackend(reader), window)
+    try:
+        application.processEvents()
+        update = next(action for action in window.menu_button.menu().actions() if action.text() == "Check for updates")
+        assert not update.isEnabled()
+        window.check_for_updates(False)
+        assert not window.active_tasks
+        assert not preferences.findChildren(QLineEdit)
+        preferences.theme.setCurrentIndex(preferences.theme.findData("dark"))
+        preferences.save()
+        assert reader.settings.load()["theme"] == "dark"
+        assert owner.settings.load()["theme"] == "system"
+        toggle = manager.sources.itemWidget(manager.sources.topLevelItem(0), 0)
+        assert toggle.isChecked() and not toggle.isEnabled()
+        assert not manager.sources_tab.findChildren(QPushButton)
+        assert manager.refresh_button.isEnabled()
+        with pytest.raises(PermissionError):
+            manager.backend.set_source_enabled(source.id, False)
+        with pytest.raises(PermissionError):
+            manager.backend.remove_source(source.id)
+        with pytest.raises(PermissionError):
+            PreferencesBackend(reader).configure_application_updates(source, "unauthorized-token")
+        assert owner.sources.load() == [source]
+        assert not owner.paths.vault.exists()
+    finally:
+        preferences.close()
+        window.close()

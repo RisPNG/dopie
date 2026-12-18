@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from dopie.paths import AppPaths
-from dopie.shared_folder import shared_folder_transaction
 from dopie.sources.profile import PortableProfileService
 
 
@@ -23,7 +22,9 @@ class ProvisioningBackend:
         self.paths = paths
 
     def pending_provisioning(self) -> PendingProvisioning | None:
-        with shared_folder_transaction(self.paths.data / ".configuration.lock"):
+        if self.paths.read_only:
+            return None
+        with self.paths.configuration_transaction():
             profile = self.paths.project / "provisioning" / "DoPie.dopie-profile"
             if not profile.exists():
                 return None
@@ -44,7 +45,7 @@ class ProvisioningBackend:
             )
 
     def apply_provisioning(self, pending: PendingProvisioning, password: str | None = None) -> None:
-        with shared_folder_transaction(self.paths.data / ".configuration.lock"):
+        with self.paths.configuration_transaction(write=True):
             current = self.pending_provisioning()
             if current is None:
                 return

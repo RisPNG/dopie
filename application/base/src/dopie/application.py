@@ -6,19 +6,15 @@ from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from dopie.context import ApplicationContext
 from dopie.desktop import install_linux_desktop_entry, remove_linux_desktop_entry
 from dopie.paths import resolve_app_paths
 from dopie.provisioning.backend import ProvisioningBackend
 from dopie.provisioning.frontend import provision_portable_copy
-from dopie.security.vault import VaultStore
 from dopie.shell.frontend import MainWindow
 from dopie.slice_manager.backend import SliceManagerBackend
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
 from dopie.theme import ThemeController
 
 
@@ -40,17 +36,8 @@ def main() -> int:
         str(paths.active_project / "assets" / ("dopie.ico" if sys.platform == "win32" else "dopie.png"))
     )
     application.setWindowIcon(application_icon)
-    settings = SettingsStore(paths.settings)
-    theme = ThemeController(application, str(settings.load().get("theme", "system")))
-    context = ApplicationContext(
-        paths=paths,
-        settings=settings,
-        shared_settings=SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        sources=SourceStore(paths.sources),
-        vault=VaultStore(paths.vault, paths.vault_key),
-        discovery=SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        installer=SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
+    theme = ThemeController(application, str(context.settings.load().get("theme", "system")))
     provision_portable_copy(ProvisioningBackend(paths))
     SliceManagerBackend(context).load_cached_catalogs()
     window = MainWindow(context, theme)
@@ -84,6 +71,15 @@ def main() -> int:
         window_handle = int(window.winId())
         user32.SendMessageW(window_handle, 0x0080, 1, large_icon)
         user32.SendMessageW(window_handle, 0x0080, 0, small_icon)
+    if context.updates is not None:
+        try:
+            context.updates.install_bootstrap()
+        except OSError as error:
+            QMessageBox.warning(
+                window,
+                "Launcher update failed",
+                f"Restart DoPie with write access to the bootstrap folder to update the launcher.\n\n{error}",
+            )
     marker = os.environ.get("DOPIE_STARTUP_MARKER")
     if marker:
         QTimer.singleShot(5000, lambda: Path(marker).write_text("healthy", encoding="utf-8"))

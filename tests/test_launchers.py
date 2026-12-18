@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+from dopie import bootstrap
 
 
 def test_launchers_use_the_shared_verified_runtime_manifest():
@@ -33,10 +38,10 @@ def test_launchers_use_the_shared_verified_runtime_manifest():
     assert 'setsid -f "$PYTHON"' in shell
     assert 'nohup "$PYTHON"' in shell
     assert "</dev/null >/dev/null 2>&1" in shell
-    bootstrap = (root / "bootstrap" / "bootstrap.py").read_text(encoding="utf-8")
-    assert '"--no-cache-dir"' in bootstrap
-    assert '"--target"' in bootstrap
-    assert "import venv" not in bootstrap
+    script = Path(bootstrap.__file__).read_text(encoding="utf-8")
+    assert '"--no-cache-dir"' in script
+    assert '"--target"' in script
+    assert "import venv" not in script
     assert shell.index("umask 002") < shell.index("mkdir")
     assert 'mktemp -d "$RUNTIME/.setup-XXXXXX"' in shell
     assert "$ROOT/runtime" not in shell
@@ -53,3 +58,24 @@ def test_launchers_use_the_shared_verified_runtime_manifest():
     assert [path.name for path in root.glob("*.sh")] == ["start-dopie.sh"]
     assert [path.name for path in root.glob("*.vbs")] == ["Start DoPie.vbs"]
     subprocess.run(["sh", "-n", str(root / "start-dopie.sh")], check=True)
+
+
+def test_checkout_launcher_prepares_the_base_application(tmp_path, monkeypatch):
+    root = Path(__file__).parents[1]
+    launcher = tmp_path / "bootstrap" / "bootstrap.py"
+    launcher.parent.mkdir()
+    shutil.copyfile(root / "bootstrap" / "bootstrap.py", launcher)
+    base = tmp_path / "application" / "base"
+    package = base / "src" / "dopie"
+    package.mkdir(parents=True)
+    for name in ("__init__.py", "bootstrap.py"):
+        shutil.copyfile(root / "application" / "base" / "src" / "dopie" / name, package / name)
+    (base / "requirements.lock").touch()
+    cache = tmp_path / "local"
+    environment = {**os.environ, "LOCALAPPDATA": str(cache), "XDG_CACHE_HOME": str(cache)}
+    with monkeypatch.context() as runtime:
+        runtime.setattr(subprocess, "run", lambda command, check: Path(command[command.index("--target") + 1]).mkdir())
+        bootstrap.prepare_application_environment(cache / ("DoPie" if sys.platform == "win32" else "dopie"), base)
+
+    subprocess.run([sys.executable, "-I", str(launcher), "--prepare-only"], env=environment, check=True, timeout=30)
+    assert (base.parent / ".updates.lock").exists()

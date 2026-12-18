@@ -3,27 +3,15 @@ from __future__ import annotations
 from dopie.context import ApplicationContext
 from dopie.models import CatalogSlice, SourceDefinition
 from dopie.paths import resolve_app_paths
-from dopie.security.vault import VaultStore
 from dopie.slice_manager.backend import SliceManagerBackend
-from dopie.slices.discovery import SliceDiscovery
-from dopie.slices.installer import SliceInstaller
 from dopie.sources.catalog import SourceCatalog
 from dopie.sources.remote import RemoteRepositoryClient
-from dopie.storage import DEFAULT_SHARED_SETTINGS, SettingsStore, SourceStore
 
 
 def test_source_can_be_edited_and_made_public_without_losing_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("DOPIE_ROOT", str(tmp_path))
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths=paths,
-        settings=SettingsStore(paths.settings),
-        shared_settings=SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        sources=SourceStore(paths.sources),
-        vault=VaultStore(paths.vault, paths.vault_key),
-        discovery=SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        installer=SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
     backend = SliceManagerBackend(context)
     original = SourceDefinition(
         "private",
@@ -46,15 +34,7 @@ def test_source_can_be_edited_and_made_public_without_losing_cache(tmp_path, mon
 def test_unchanged_source_revision_reuses_its_cached_catalog(tmp_path, monkeypatch):
     monkeypatch.setenv("DOPIE_ROOT", str(tmp_path))
     paths = resolve_app_paths()
-    context = ApplicationContext(
-        paths=paths,
-        settings=SettingsStore(paths.settings),
-        shared_settings=SettingsStore(paths.shared_settings, DEFAULT_SHARED_SETTINGS),
-        sources=SourceStore(paths.sources),
-        vault=VaultStore(paths.vault, paths.vault_key),
-        discovery=SliceDiscovery(paths.bundled_slices, paths.installed_slices),
-        installer=SliceInstaller(paths.installed_slices),
-    )
+    context = ApplicationContext(paths)
     source = SourceDefinition("source", "Source", "https://github.com/owner/source")
     context.sources.save([source])
     item = CatalogSlice(

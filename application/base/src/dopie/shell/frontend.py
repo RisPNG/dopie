@@ -29,7 +29,6 @@ from dopie.library.frontend import LibraryPage
 from dopie.models import SourceDefinition
 from dopie.preferences.backend import PreferencesBackend
 from dopie.preferences.frontend import PreferencesDialog
-from dopie.shared_folder import shared_folder_transaction
 from dopie.slice_manager.backend import SliceManagerBackend
 from dopie.slice_manager.frontend import SliceManagerPage
 from dopie.theme import ThemeController
@@ -85,7 +84,8 @@ class MainWindow(QMainWindow):
         menu_button.setMinimumHeight(40)
         menu_button.setPopupMode(QToolButton.DelayedPopup)
         menu = QMenu(menu_button)
-        menu.addAction("Check for updates", lambda: self.check_for_updates(True))
+        update_action = menu.addAction("Check for updates", lambda: self.check_for_updates(True))
+        update_action.setEnabled(context.updates is not None)
         menu.addAction("What’s New", lambda: self.show_changelog(None))
         menu.addAction("Preferences", self.show_preferences)
         menu.addSeparator()
@@ -155,7 +155,7 @@ class MainWindow(QMainWindow):
             application.applicationStateChanged.connect(self.application_state_changed)
         QTimer.singleShot(0, lambda: self.manager.refresh_available_if_stale(15 * 60))
         QTimer.singleShot(0, self.show_changelog_after_update)
-        if context.settings.load().get("check_updates_on_launch"):
+        if update_action.isEnabled() and context.settings.load().get("check_updates_on_launch"):
             QTimer.singleShot(750, lambda: self.check_for_updates(False))
 
     def navigate(self, index: int) -> None:
@@ -214,7 +214,10 @@ class MainWindow(QMainWindow):
         self.context.settings.save(settings)
 
     def check_for_updates(self, interactive: bool = True) -> None:
-        with shared_folder_transaction(self.context.paths.data / ".configuration.lock"):
+        service = self.context.updates
+        if service is None:
+            return
+        with self.context.paths.configuration_transaction():
             configured = self.context.shared_settings.load()["application_update_source"]
             if configured.get("repository_url") or configured.get("repository"):
                 source = SourceDefinition.from_dict(configured)
@@ -229,11 +232,6 @@ class MainWindow(QMainWindow):
                     "Configure an application repository in Preferences first.",
                 )
             return
-        service = ApplicationUpdateService(
-            self.context.paths.updates,
-            self.context.paths.project / "application" / "current.json",
-            self.context.paths.active_project,
-        )
         task = BackgroundTask(lambda: service.check_for_update(source, token))
         task.signals.completed.connect(
             lambda revision: self.application_update_checked(revision, source, token, service, interactive)

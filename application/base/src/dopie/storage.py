@@ -36,7 +36,7 @@ class SettingsStore:
         self.defaults = defaults
 
     def load(self) -> dict[str, Any]:
-        with shared_folder_transaction(self.path.parent / ".configuration.lock"):
+        with shared_folder_transaction(self.path.parent / ".configuration.lock", read_only=True):
             stored = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
             settings = copy.deepcopy(self.defaults)
             settings.update(stored)
@@ -54,7 +54,7 @@ class SourceStore:
         self.path = path
 
     def load(self) -> list[SourceDefinition]:
-        with shared_folder_transaction(self.path.parent / ".configuration.lock"):
+        with shared_folder_transaction(self.path.parent / ".configuration.lock", read_only=True):
             if not self.path.exists():
                 return []
             return [SourceDefinition.from_dict(item) for item in json.loads(self.path.read_text(encoding="utf-8"))]
